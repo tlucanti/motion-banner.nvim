@@ -1,3 +1,5 @@
+![animation.gif](./img/animation.gif)
+
 # motion-banner.nvim
 
 Motion Banner replaces the built-in intro with a shimmering pixel-art title in the startup buffer. Press any key to dismiss the banner and continue editing. Run `:MotionBanner` to show it again.
