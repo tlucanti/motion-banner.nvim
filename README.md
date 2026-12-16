@@ -12,6 +12,18 @@ Requires Neovim 0.10 or later. Load the plugin during startup. For a local check
 vim.opt.runtimepath:prepend("/home/tlucanti/pet/motion-banner.nvim")
 ```
 
+Or these lines to Lazy plugins list
+```lua
+  {
+    'tlucanti/motion-banner.nvim',
+    lazy = false,
+    main = 'motion-banner',
+    opts = {
+      movement = "wave",
+    },
+  },
+```
+
 ## Settings
 
 The plugin works without setup. To customize it, add `setup()` after the plugin is on your runtime path. This example shows the defaults.
