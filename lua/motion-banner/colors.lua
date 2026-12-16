@@ -22,11 +22,9 @@ local function cterm(r, g, b)
   return 16 + 36 * cube_level(r) + 6 * cube_level(g) + cube_level(b)
 end
 
-function M.define(namespace, palette)
+function M.define(palette)
   local set = vim.api.nvim_set_hl
-  set(namespace, "NormalFloat", { bg = "#101522", ctermbg = 233 })
-  set(namespace, "FloatBorder", { fg = "#425675", bg = "#101522", ctermfg = 60, ctermbg = 233 })
-  set(namespace, "MotionBannerHint", { fg = "#8b9bb4", ctermfg = 247 })
+  set(0, "MotionBannerHint", { default = true, link = "Comment" })
 
   local stops = {}
   for i, hex in ipairs(palette) do
@@ -46,7 +44,7 @@ function M.define(namespace, palette)
       local weight = math.abs(shade)
       local sr, sg, sb = mix(r, target, weight), mix(g, target, weight), mix(blue, target, weight)
       local name = ("MotionBannerColor%02d_%d"):format(sample, level)
-      set(namespace, name, { fg = ("#%02x%02x%02x"):format(sr, sg, sb), ctermfg = cterm(sr, sg, sb) })
+      set(0, name, { fg = ("#%02x%02x%02x"):format(sr, sg, sb), ctermfg = cterm(sr, sg, sb) })
       groups[sample + 1][level] = name
     end
   end

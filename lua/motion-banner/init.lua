@@ -5,7 +5,7 @@ local render = require("motion-banner.render")
 
 local M = {}
 local namespace = api.nvim_create_namespace("motion-banner")
-local frame_ms = 42
+local frame_ms = 25
 local defaults = {
   title = "NVIM",
   palette = {
@@ -30,11 +30,8 @@ function M.close()
   api.nvim_del_augroup_by_id(banner.events)
   banner.timer:stop()
   banner.timer:close()
-  if api.nvim_win_is_valid(banner.win) then
-    api.nvim_win_close(banner.win, true)
-  end
-  if api.nvim_buf_is_valid(banner.buf) then
-    api.nvim_buf_delete(banner.buf, { force = true })
+  if banner.mark and api.nvim_buf_is_valid(banner.buf) then
+    api.nvim_buf_del_extmark(banner.buf, namespace, banner.mark)
   end
 end
 
@@ -75,19 +72,26 @@ function M.setup(options)
   settings = config
 end
 
+local function fit(banner)
+  local width = api.nvim_win_get_width(banner.win)
+  local height = api.nvim_win_get_height(banner.win)
+  local cursor_row = vim.fn.winline()
+  local above, below = cursor_row - 1, height - cursor_row
+  banner.above = not banner.centered and above > below
+  banner.layout = render.layout(banner.title, width, banner.above and above or below, banner.centered)
+  return banner.layout
+end
+
 local function paint(banner)
   local elapsed = (uv.hrtime() - banner.started) / 1e9
-  local lines, marks = render.frame(banner.layout, banner.movement, elapsed)
-  if not vim.deep_equal(banner.lines, lines) then
-    api.nvim_buf_set_lines(banner.buf, 0, -1, false, lines)
-    banner.lines = lines
-  end
-
-  api.nvim_buf_clear_namespace(banner.buf, namespace, 0, -1)
-  for _, mark in ipairs(marks) do
-    local row, from, to, color = unpack(mark)
-    api.nvim_buf_set_extmark(banner.buf, namespace, row, from, { end_col = to, hl_group = color })
-  end
+  banner.mark = api.nvim_buf_set_extmark(banner.buf, namespace, banner.row, 0, {
+    id = banner.mark,
+    virt_lines = render.frame(banner.layout, banner.movement, elapsed),
+    virt_lines_above = banner.above,
+    virt_lines_leftcol = true,
+    undo_restore = false,
+    strict = false,
+  })
 end
 
 local function watch(banner)
@@ -111,7 +115,7 @@ local function watch(banner)
       dismiss()
     end
   end, namespace)
-  api.nvim_create_autocmd({ "BufLeave", "WinLeave", "InsertEnter", "CmdlineEnter" }, {
+  api.nvim_create_autocmd({ "BufLeave", "WinLeave", "InsertEnter", "CmdlineEnter", "TextChanged" }, {
     group = group,
     callback = dismiss,
   })
@@ -126,54 +130,54 @@ local function watch(banner)
     callback = dismiss,
   })
   api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.close })
-  api.nvim_create_autocmd("VimResized", {
+  api.nvim_create_autocmd({ "VimResized", "WinResized" }, {
     group = group,
     callback = function()
       vim.schedule(function()
         if active ~= banner or banner.closing then
           return
         end
-        local layout = render.layout(banner.title)
-        if not layout or not api.nvim_win_is_valid(banner.win) then
+        if api.nvim_get_current_win() ~= banner.win or not fit(banner) then
           M.close()
           return
         end
-        api.nvim_win_set_config(banner.win, layout.window)
-        banner.layout = layout
         paint(banner)
       end)
     end,
   })
 end
 
+local function blank_buffer(buf)
+  return api.nvim_buf_get_name(buf) == ""
+    and vim.bo[buf].buftype == ""
+    and vim.bo[buf].filetype == ""
+    and not vim.bo[buf].modified
+    and api.nvim_buf_line_count(buf) == 1
+    and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+end
+
 function M.show()
   M.close()
 
-  local title = render.prepare(settings.title)
-  local layout = render.layout(title)
-  if not layout then
-    return
-  end
-
-  local buf = api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "wipe"
-  colors.define(namespace, settings.palette)
-
-  local window = vim.tbl_extend("force", layout.window, { style = "minimal", noautocmd = true })
-  local win = api.nvim_open_win(buf, false, window)
-  api.nvim_win_set_hl_ns(win, namespace)
-  vim.wo[win].winblend = 0
-
+  local win = api.nvim_get_current_win()
+  local buf = api.nvim_get_current_buf()
   local banner = {
     buf = buf,
     win = win,
-    title = title,
-    layout = layout,
+    row = math.max(0, api.nvim_win_get_cursor(win)[1] - 1),
+    title = render.prepare(settings.title),
     movement = settings.movement,
-    started = uv.hrtime(),
-    timer = assert(uv.new_timer()),
-    events = api.nvim_create_augroup("MotionBannerWindow", { clear = true }),
+    centered = blank_buffer(buf),
   }
+  if not fit(banner) then
+    return
+  end
+
+  colors.define(settings.palette)
+  banner.events = api.nvim_create_augroup("MotionBannerWindow", { clear = true })
+  banner.timer = assert(uv.new_timer())
+  banner.started = uv.hrtime()
+
   active = banner
   paint(banner)
   watch(banner)
@@ -184,7 +188,7 @@ function M.show()
     if active ~= banner or banner.closing then
       return
     end
-    if not api.nvim_win_is_valid(win) or not api.nvim_buf_is_valid(buf) then
+    if api.nvim_get_current_win() ~= win or api.nvim_get_current_buf() ~= buf then
       M.close()
       return
     end
@@ -202,13 +206,7 @@ local function empty_editor()
   if #api.nvim_list_tabpages() ~= 1 or #api.nvim_tabpage_list_wins(0) ~= 1 then
     return false
   end
-  local buf = api.nvim_get_current_buf()
-  return api.nvim_buf_get_name(buf) == ""
-    and vim.bo[buf].buftype == ""
-    and vim.bo[buf].filetype == ""
-    and not vim.bo[buf].modified
-    and api.nvim_buf_line_count(buf) == 1
-    and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+  return blank_buffer(api.nvim_get_current_buf())
 end
 
 function M._register()
@@ -217,7 +215,7 @@ function M._register()
   end, { desc = "Show the animated Motion Banner" })
 
   local group = api.nvim_create_augroup("MotionBannerStartup", { clear = true })
-  local stdin, checked = false, false
+  local stdin, checked, held_intro = false, false, false
   api.nvim_create_autocmd("StdinReadPre", {
     group = group,
     once = true,
@@ -226,16 +224,33 @@ function M._register()
     end,
   })
 
+  local function eligible()
+    return settings.startup and not stdin and not active and empty_editor()
+  end
+
   api.nvim_create_autocmd({ "VimEnter", "UIEnter" }, {
     group = group,
     callback = function()
+      if checked or vim.v.vim_did_enter == 0 or #api.nvim_list_uis() == 0 then
+        return
+      end
+
+      -- The native intro draws directly on the first screen update.
+      if eligible() and not vim.o.shortmess:find("I", 1, true) then
+        vim.opt.shortmess:append("I")
+        held_intro = true
+      end
       vim.schedule(function()
-        if checked or vim.v.vim_did_enter == 0 or #api.nvim_list_uis() == 0 then
+        if checked then
           return
         end
         checked = true
-        if settings.startup and not stdin and not active and empty_editor() then
-          M.show()
+        -- Other startup handlers may have opened a file or a dashboard.
+        if eligible() and M.show() then
+          vim.cmd.redraw({ bang = true })
+        end
+        if held_intro then
+          vim.opt.shortmess:remove("I")
         end
       end)
     end,

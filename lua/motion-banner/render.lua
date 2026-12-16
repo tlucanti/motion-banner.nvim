@@ -4,30 +4,36 @@ local font = require("motion-banner.font")
 local M = {}
 local gap = 3
 local lift = 3
+local drift = 3
 local blocks = { "▀", "▄", "█" }
 local hint = "Press any key to dismiss"
-local ascii_border = { "+", "-", "+", "|", "+", "-", "+", "|" }
 
 local function round(value)
   return math.floor(value + 0.5)
 end
 
 M.movements = {
-  wave = function(index, elapsed)
-    return 0, round(lift * math.sin(elapsed * 3.8 - (index - 1) * 0.95))
-  end,
-  bounce = function(index, elapsed)
-    local phase = (elapsed / 1.45 - (index - 1) * 0.14) % 1
-    local jump = math.min(phase / 0.62, 1)
-    return 0, -round(lift * 4 * jump * (1 - jump))
-  end,
-  sway = function(index, elapsed, scale)
-    local angle = elapsed * 3.1 - (index - 1) * 1.05
-    return round(scale * math.sin(angle)), round(1.5 * math.cos(angle))
-  end,
-  still = function()
-    return 0, 0
-  end,
+  wave = {
+    column = function(x, time)
+      return round(lift * math.sin(time * 3.8 - x * 0.23))
+    end,
+  },
+  bounce = {
+    column = function(x, time)
+      local phase = (time / 1.45 - x * 0.045) % 1
+      local jump = math.min(phase / 0.62, 1)
+      return -round(lift * 4 * jump * (1 - jump))
+    end,
+  },
+  sway = {
+    column = function(x, time)
+      return round(math.sin(time * 3.1 - x * 0.22))
+    end,
+    row = function(y, time)
+      return round(drift * math.sin(time * 3.1 - y * 0.52))
+    end,
+  },
+  still = {},
 }
 
 local function center(outer, inner)
@@ -62,29 +68,20 @@ function M.prepare(title)
   return { text = title, glyphs = font.lookup(title) }
 end
 
-function M.layout(title)
-  local columns = vim.o.columns
-  local rows = vim.o.lines - math.max(vim.o.cmdheight, 1)
-  local max_width, max_height = columns - 4, rows - 2
-  if max_width < 1 or max_height < 1 then
+function M.layout(title, width, room, centered)
+  if width < 1 or room < 1 then
     return nil
   end
 
-  local single_cell = vim.fn.strdisplaywidth(blocks[3]) == 1
   local layout = {}
-  if title.glyphs and single_cell then
+  if title.glyphs and vim.fn.strdisplaywidth(blocks[3]) == 1 then
     for scale = 2, 1, -1 do
       local art_width = (#title.glyphs * (font.width + gap) - gap) * scale
       local art_height = math.ceil((font.height * scale + 2 * lift) / 2)
-      if art_width + 2 * scale <= max_width and art_height <= max_height then
-        local width = math.min(max_width, math.max(38, art_width + 12))
-        local pad = max_height >= art_height + 2 and 1 or 0
-        layout.hint = width >= #hint + 4 and max_height >= art_height + 4
-        layout.width = width
-        layout.height = art_height + 2 * pad + (layout.hint and 2 or 0)
+      if art_width + 2 * drift <= width and art_height <= room then
         layout.scale = scale
         layout.art_width = art_width
-        layout.top = pad * 2 + lift
+        layout.art_height = art_height
         layout.glyphs = title.glyphs
         break
       end
@@ -92,103 +89,112 @@ function M.layout(title)
   end
 
   if not layout.glyphs then
-    local room = max_width >= 8 and max_width - 4 or max_width
-    local chars, width = compact_title(title.text, room)
-    layout.width = math.min(max_width, math.max(34, width + 8))
-    layout.height = math.min(max_height, 7)
-    layout.hint = layout.width >= #hint + 4 and layout.height >= 6
-    layout.scale = 1
-    layout.art_width = width
-    layout.chars = chars
+    local text_room = width >= 8 and width - 4 or width
+    layout.chars, layout.art_width = compact_title(title.text, text_room)
+    layout.art_height = 1
   end
 
-  layout.left = center(layout.width, layout.art_width)
-  layout.window = {
-    relative = "editor",
-    row = center(rows, layout.height + 2),
-    col = center(columns, layout.width + 2),
-    width = layout.width,
-    height = layout.height,
-    border = single_cell and "rounded" or ascii_border,
-    focusable = false,
-  }
+  layout.hint = width >= #hint + 4 and room >= layout.art_height + 2
+  local height = layout.art_height + (layout.hint and 2 or 0)
+  layout.width = width
+  layout.height = centered and room or height
+  layout.inset = center(layout.height, height)
+  layout.left = center(width, layout.art_width)
   return layout
 end
 
-local function bitmap(layout, movement, elapsed, lines, marks)
-  local grid = {}
-  for y = 1, layout.height do
+local function append(line, text, color)
+  local last = line[#line]
+  if last and last[2] == color then
+    last[1] = last[1] .. text
+  else
+    line[#line + 1] = { text, color }
+  end
+end
+
+local function bitmap(layout, movement, elapsed, lines)
+  local grid, offsets = {}, {}
+  for y = 1, layout.art_height do
     grid[y] = {}
   end
 
   local scale = layout.scale
+  if movement.column then
+    for x = 0, layout.art_width - 1 do
+      offsets[x] = movement.column(x / scale, elapsed)
+    end
+  end
+
+  local shifts = {}
+  if movement.row then
+    for y = 0, 2 * layout.art_height - 1 do
+      shifts[y] = movement.row((y - lift) / scale, elapsed)
+    end
+  end
+
+  -- Shift bitmap columns first, then shear the resulting half-cell rows.
   for index, glyph in ipairs(layout.glyphs) do
-    local dx, dy = movement(index, elapsed, scale)
-    local left = layout.left + (index - 1) * (font.width + gap) * scale + dx
-    local top = layout.top + dy
+    local left = (index - 1) * (font.width + gap) * scale
     for _, pixel in ipairs(glyph) do
       local x = left + pixel[1] * scale
-      local y = top + pixel[2] * scale
-      -- Pack two vertical pixels into each terminal cell.
-      for sy = y, y + scale - 1 do
-        local row = grid[math.floor(sy / 2) + 1]
-        local half = sy % 2 + 1
-        for sx = x, x + scale - 1 do
-          row[sx] = (row[sx] or 0) + half
+      local y = lift + pixel[2] * scale
+      for sx = x, x + scale - 1 do
+        local top = y + (offsets[sx] or 0)
+        for sy = top, top + scale - 1 do
+          local row = grid[math.floor(sy / 2) + 1]
+          local col = layout.left + sx + (shifts[sy] or 0)
+          row[col] = (row[col] or 0) + sy % 2 + 1
         end
       end
     end
   end
 
   for y, row in ipairs(grid) do
-    local parts, byte = {}, 0
-    for x = 0, layout.width - 1 do
+    local line = {}
+    local x_start = layout.left - drift
+    local x_end = layout.left + layout.art_width + drift - 1
+    append(line, string.rep(" ", x_start))
+    for x = x_start, x_end do
       local mask = row[x]
-      local char = blocks[mask] or " "
       if mask then
         local color = colors.at((x - layout.left) / layout.art_width, y, elapsed)
-        marks[#marks + 1] = { y - 1, byte, byte + #char, color }
+        append(line, blocks[mask], color)
+      else
+        append(line, " ")
       end
-      parts[#parts + 1] = char
-      byte = byte + #char
     end
-    lines[y] = (table.concat(parts):gsub(" +$", ""))
+    lines[layout.inset + y] = line
   end
 end
 
-local function compact(layout, movement, elapsed, lines, marks)
-  local dx, dy = movement(1, elapsed, layout.scale)
-  local room = layout.height - (layout.hint and 2 or 0)
-  local y = math.max(1, math.min(room, 1 + center(room, 1) + round(dy / 2)))
-  local left = math.max(0, math.min(layout.width - layout.art_width, layout.left + dx))
-  local parts = { string.rep(" ", left) }
-  local byte, cell = left, 0
+local function compact(layout, elapsed, lines)
+  local line = { { string.rep(" ", layout.left) } }
+  local cell = 0
   local width = math.max(layout.art_width, 1)
   for _, char in ipairs(layout.chars) do
-    local color = colors.at(cell / width, y, elapsed)
-    marks[#marks + 1] = { y - 1, byte, byte + #char.text, color }
-    parts[#parts + 1] = char.text
-    byte = byte + #char.text
+    append(line, char.text, colors.at(cell / width, 1, elapsed))
     cell = cell + char.cells
   end
-  lines[y] = table.concat(parts)
+  lines[layout.inset + 1] = line
 end
 
 function M.frame(layout, mode, elapsed)
-  local lines, marks = {}, {}
+  local lines = {}
   for y = 1, layout.height do
-    lines[y] = ""
+    lines[y] = { { " " } }
   end
 
-  local draw = layout.glyphs and bitmap or compact
-  draw(layout, M.movements[mode], elapsed, lines, marks)
-  if layout.hint then
-    local y = layout.height - 1
-    local col = center(layout.width, #hint)
-    lines[y] = string.rep(" ", col) .. hint
-    marks[#marks + 1] = { y - 1, col, col + #hint, "MotionBannerHint" }
+  if layout.glyphs then
+    bitmap(layout, M.movements[mode], elapsed, lines)
+  else
+    compact(layout, elapsed, lines)
   end
-  return lines, marks
+
+  if layout.hint then
+    local y = layout.inset + layout.art_height + 2
+    lines[y] = { { string.rep(" ", center(layout.width, #hint)) }, { hint, "MotionBannerHint" } }
+  end
+  return lines
 end
 
 return M

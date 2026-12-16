@@ -1,6 +1,6 @@
 # motion-banner.nvim
 
-Motion Banner displays a shimmering pixel-art title when Neovim opens an empty editor. Press any key to dismiss the banner and continue editing. Run `:MotionBanner` to show it again.
+Motion Banner replaces the built-in intro with a shimmering pixel-art title in the startup buffer. Press any key to dismiss the banner and continue editing. Run `:MotionBanner` to show it again.
 
 ## Installation
 
@@ -28,9 +28,9 @@ require("motion-banner").setup({
 
 | Movement | Effect |
 | --- | --- |
-| `wave` | Letters follow a rolling vertical wave. |
-| `bounce` | Letters hop in sequence. |
-| `sway` | Letters drift gently from side to side. |
+| `wave` | Pixel columns roll vertically across the title. |
+| `bounce` | Pixel columns hop in quick succession. |
+| `sway` | Half-cell rows slide sideways as a gentle ripple passes through the columns. |
 | `still` | The title stays in place while its colors shimmer. |
 
-The palette cycles through one or more `#RRGGBB` colors. Long titles and characters outside the pixel font use compact text. Set `startup = false` to open the banner only on demand. Lua callers can use `require("motion-banner").show()` and `require("motion-banner").close()`.
+The palette cycles through one or more `#RRGGBB` colors. Long titles and characters outside the pixel font use compact text with color shimmer. Set `startup = false` to open the banner only on demand. Lua callers can use `require("motion-banner").show()` and `require("motion-banner").close()`.
